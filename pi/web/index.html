@@ -244,7 +244,7 @@ function drawMind() {
     y += 18;
   }
   g.fillStyle = C.mid; g.fillRect(SX0 + 12, y + 2, SX1 - SX0 - 24, 1);
-  text(`→ 기분 ${Math.round(st.status.mood ?? 0)}   활력 ${Math.round(st.status.energy ?? 0)}`, W / 2, y + 15, 12, C.ink, "center", true);
+  text(`→ 기분 ${Math.round(st.status.mood ?? 0)}  활력 ${Math.round(st.status.energy ?? 0)}  쉬자 ${Math.round((st.fuzzy.break_urge ?? 0) * 100)}%`, W / 2, y + 15, 12, C.ink, "center", true);
 }
 function drawLog() {
   text("오늘의 돌봄 기록", W / 2, SY0 + 16, 11, C.ink, "center", true);
@@ -256,6 +256,9 @@ function drawLog() {
     text(`${rep.care?.[label] ?? 0}번`, SX1 - 24, y, 11, C.ink, "right", true);
     y += 20;
   }
+  text("일어나기 성공", SX0 + 24, y, 11, C.ink, "left");
+  text(`${rep.care?.["쉬기 성공"] ?? 0} / ${rep.care?.["쉬자 요청"] ?? 0}번`, SX1 - 24, y, 11, C.ink, "right", true);
+  y += 20;
   g.fillStyle = C.mid; g.fillRect(SX0 + 16, y - 8, SX1 - SX0 - 32, 1);
   text(`대화 ${rep.chats ?? 0}번`, SX0 + 24, y + 6, 11, C.ink, "left");
   const emo = rep.emotions || {}, top = Object.keys(emo).sort((a, b) => emo[b] - emo[a])[0];

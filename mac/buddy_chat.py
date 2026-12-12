@@ -476,7 +476,7 @@ class BuddyChat:
         mood = self.status.get("mood", 0)
         energy = self.status.get("energy", 0)
         c.create_line(SX0 + 12, y + 2, SX1 - 12, y + 2, fill=LCD_MID)
-        c.create_text(W / 2, y + 14, text=f"→ 기분 {mood:.0f}   활력 {energy:.0f}", font=(KO, 11, "bold"),
+        c.create_text(W / 2, y + 14, text=f"→ 기분 {mood:.0f}  활력 {energy:.0f}  쉬자 {self.fuzzy.get('break_urge', 0) * 100:.0f}%", font=(KO, 11, "bold"),
                       fill=LCD_INK)
 
     # ================================================================ 화면: 기록
@@ -504,6 +504,10 @@ class BuddyChat:
             c.create_text(SX0 + 24, y, text=label, font=FONT_S, fill=LCD_INK, anchor="w")
             c.create_text(SX1 - 24, y, text=f"{n}번", font=(KO, 10, "bold"), fill=LCD_INK, anchor="e")
             y += 20
+        c.create_text(SX0 + 24, y, text="일어나기 성공", font=FONT_S, fill=LCD_INK, anchor="w")
+        c.create_text(SX1 - 24, y, text=f"{care.get('쉬기 성공', 0)} / {care.get('쉬자 요청', 0)}번",
+                      font=(KO, 10, "bold"), fill=LCD_INK, anchor="e")
+        y += 20
         emo = rep.get("emotions", {})
         top = max(emo, key=emo.get) if emo else None
         c.create_line(SX0 + 16, y - 6, SX1 - 16, y - 6, fill=LCD_MID)

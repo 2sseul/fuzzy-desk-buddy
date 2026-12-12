@@ -153,7 +153,7 @@ class Arduino:
     # 아두이노 sendFuzzy() 순서와 같아야 함
     FUZZY_KEYS = ["near", "mid", "far", "dark", "bright", "int_low", "int_high", "comfy", "muggy",
                   "full", "hungry", "night", "lonely", "u_happy", "u_sad", "u_angry", "u_neutral",
-                  "certainty"]
+                  "certainty", "sit_min", "break_urge"]
 
     def __init__(self, enabled=True):
         self.ser = None
@@ -296,7 +296,7 @@ class Memory:
     """파이가 24시간 켜져 있으면서 대화와 돌봄 기록을 저장 (아두이노는 껐다 켜면 잊음)"""
     CARE = {"eat": "밥", "pet": "쓰다듬기", "laugh": "간지럼", "dizzy": "흔들기",
             "hello": "인사", "welcome_back": "돌아옴", "levelup": "레벨업", "evolve": "진화",
-            "tuckin": "재워주기", "peekaboo": "까꿍"}
+            "tuckin": "재워주기", "peekaboo": "까꿍", "break_ask": "쉬자 요청", "break_ok": "쉬기 성공"}
 
     def __init__(self, path="data/memory.json"):
         self.path = path
@@ -400,6 +400,10 @@ def compose_reply(text, top, status, fuzzy, memory):
         elif prev["top"] == "sad" and top == "sad":
             why.append("기억")
             base = "요즘 계속 힘들구나… 오늘도 내가 옆에 있을게"
+
+    if fuzzy.get("break_urge", 0) >= 0.6 and energy >= 25:      # 일어나기 게임과 연결
+        why.append(f"앉은 지 {fuzzy.get('sit_min', 0):.0f}분")
+        base += " 근데 우리 너무 오래 앉아 있었어. 1분만 일어났다 오자!"
 
     if fuzzy.get("night", 0) > 0.8 and energy >= 25:
         why.append("밤")

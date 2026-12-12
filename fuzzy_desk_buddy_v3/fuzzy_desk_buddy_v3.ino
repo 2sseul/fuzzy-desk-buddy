@@ -19,12 +19,13 @@
  *   조이스틱 위/아래로 꾹    → 밥 주기
  *   기판 흔들기 (기울기 스위치) → 어지러움
  *   40cm 안으로 다가가기     → 인사 / 잠에서 깸
+ *   오래 앉아 있으면         → stand up? (퍼지로 시점 결정) → 1분 자리 비우고 오면 nice break! (돌봄 +3)
  *   조도 센서를 손으로 덮기   → 졸릴 때: 이불 덮고 재우기 / 안 졸릴 때: 깜깜해! / 잠깐 덮었다 떼면: 까꿍
  *
  * 파이 ↔ 아두이노 (USB 시리얼 9600bps, 한 줄씩)
  *   파이 → 아두이노:  E,기쁨,슬픔,화남,중립   L1(듣는 중) / L0(듣기 끝)   T,시,분 (현재 시각)
  *   아두이노 → 파이:  S,밝기,거리,온도,관심도,기분,활력,배고픔,레벨,습도,불쾌지수  (1초마다)
- *                     F,퍼지 소속도 17개 + 확신도  (2초마다, 순서는 sendFuzzy 참고)
+ *                     F,퍼지 소속도 17개 + 확신도 + 앉은 시간(분) + 쉬기 필요도  (2초마다, 순서는 sendFuzzy 참고)
  *   파이 → 아두이노:  M,0|1|2  (소리 모드)   S 줄 맨 끝에 소리 모드 추가
  *   파이 → 아두이노:  P,L,a,b,c,d,e  (적응형 밝기 소속함수 경계값, 파이가 센서 기록으로 계산)
  *
@@ -188,6 +189,7 @@ const uint16_t SND_PEEKABOO[] PROGMEM = {1047, 60, 0, 40, 2093, 120, 0, 0};
 const uint16_t SND_MHM[]     PROGMEM = {1319, 70, 0, 60, 1319, 70, 0, 0};
 const uint16_t SND_EVOLVE[]  PROGMEM = {1047, 80, 1319, 80, 1568, 80, 2093, 120, 0, 60, 1568, 80, 2093, 80, 2637, 300, 0, 0};
 const uint16_t SND_WOW[]     PROGMEM = {1047, 70, 1568, 70, 2093, 110, 0, 0};
+const uint16_t SND_BREAK[]   PROGMEM = {1319, 90, 0, 60, 1568, 90, 0, 60, 2093, 140, 0, 0};
 
 const uint16_t *sndPtr = NULL;
 unsigned long sndNext = 0;
@@ -195,7 +197,7 @@ unsigned long sndNext = 0;
 // 소리 모드: 0 켬, 1 알림만(배고픔·레벨업·진화), 2 무음 — 회사·도서관에서는 무음으로
 uint8_t soundMode = 0;
 const int SND_ADDR = 64;             // EEPROM: [0x5D, 모드]
-bool isAlert(const uint16_t *s) { return s == SND_HUNGRY || s == SND_LEVELUP || s == SND_EVOLVE; }
+bool isAlert(const uint16_t *s) { return s == SND_HUNGRY || s == SND_LEVELUP || s == SND_EVOLVE || s == SND_BREAK; }
 void play(const uint16_t *s) {
   if (soundMode == 2 || (soundMode == 1 && !isAlert(s))) return;
   sndPtr = s; sndNext = 0;
@@ -221,6 +223,12 @@ float mood = 60, energy = 60;
 float tempC = 24, humid = 50, discomfort = 65, lightLv = 0.5, distCm = 200;
 float hourBase = -1;                 // 파이가 알려준 시각 (모르면 -1)
 unsigned long hourSetAt = 0, lastNearAt = 0;
+// 일어나기 게임 상태
+unsigned long sitMs = 0, lastSitTick = 0, lastBreakAsk = 0;
+bool breakAsked = false, breakEarned = false, wasSeated = true;
+const unsigned long BREAK_AWAY_MS = 60000;    // 1분 넘게 자리 비우면 미션 성공
+const unsigned long REST_RESET_MS = 180000;   // 3분 넘게 비우면 앉은 시간 초기화
+const unsigned long BREAK_GAP_MS  = 300000;   // 조르기는 5분에 한 번
 bool lonelyShown = false;
 
 float hourNow() {                    // 아두이노엔 시계가 없어 파이가 준 시각에 경과시간을 더함
@@ -308,7 +316,7 @@ void fuzzify() {
   float h = hourNow();
   N_night = h < 0 ? 0 : max(highSh(h, 22, 24), lowSh(h, 6, 8));
   // 외로움: 사람이 1분 넘게 없으면 서서히, 5분이면 완전히
-  A_lonely = highSh((millis() - lastNearAt) / 1000.0, 60, 300);
+  A_lonely = breakEarned ? 0 : highSh((millis() - lastNearAt) / 1000.0, 60, 300);   // 쉬러 간 건 외로움 아님
   H_full   = lowSh(hunger, 30, 50);
   H_hungry = highSh(hunger, 55, 80);
   float w = 0;
@@ -363,6 +371,26 @@ float inferEnergy() {
   return den == 0 ? 50 : num / den;
 }
 
+// ---------- 일어나기 게임: 언제 쉬자고 할지 퍼지로 결정 ----------
+// 앉은 시간 + 불쾌지수 + 활력 + 밤 → 쉬기 필요도 (0~1). 0.6 이상이면 조름
+// 쾌적·보통 활력이면 약 45분, 덥고 습하면 약 30분 만에 조름 (고정 타이머는 늘 같은 시간)
+float S_short, S_mid, S_long, E_low, breakUrge = 0;
+float inferBreak() {
+  float m = sitMs / 60000.0;
+  S_short = lowSh(m, 15, 30);
+  S_mid   = tri(m, 20, 35, 50);
+  S_long  = highSh(m, 40, 60);
+  E_low   = lowSh(energy, 25, 45);
+  num = den = 0;
+  rule(S_short, 0.10);
+  rule(S_mid, 0.40);
+  rule(AND2(S_mid, C_muggy), 0.85);   // 오래 앉았고 후텁지근 → 빨리 쉬자
+  rule(AND2(S_mid, E_low), 0.75);     // 오래 앉았고 지침 → 쉬자
+  rule(AND2(S_mid, N_night), 0.80);   // 밤늦게 오래 앉음 → 쉬자
+  rule(S_long, 0.95);                 // 아주 오래 앉음 → 꼭 쉬자
+  return den == 0 ? 0 : num / den;
+}
+
 void runFuzzy() {
   fuzzify();
   mood   = mood   * 0.7 + inferMood()   * 0.3;
@@ -399,6 +427,9 @@ const char T_HELLO[]   PROGMEM = "oh! hi!";
 const char T_SND0[]    PROGMEM = "sound on";
 const char T_SND1[]    PROGMEM = "beep only";
 const char T_SND2[]    PROGMEM = "shh~";
+const char T_BREAK[]   PROGMEM = "stand up?";
+const char T_NAG[]     PROGMEM = "pls move~";
+const char T_GOOD[]    PROGMEM = "nice break";
 
 void setSoundMode(uint8_t m) {
   soundMode = min(m, (uint8_t)2);
@@ -560,7 +591,8 @@ void sendStatus() {
 // 퍼지 소속도 (앱의 '마음' 화면용)
 void sendFuzzy() {
   float v[] = {D_near, D_mid, D_far, L_dark, L_bright, I_low, I_high, C_comfy, C_muggy,
-               H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral, certainty};
+               H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral, certainty,
+               sitMs / 60000.0f, breakUrge};
   Serial.print(F("F"));
   for (uint8_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) { Serial.print(','); Serial.print(v[i], 2); }
   Serial.println();
@@ -795,7 +827,27 @@ void loop() {
   }
   wasNear = near;
   if (distCm < 80) lastNearAt = now;           // 책상 근처에 사람이 있음
-  if (!lonelyShown && !sleeping && now - lastNearAt > 180000UL && !inEvent(now)) {
+
+  // --- 일어나기 게임: 앉은 시간 누적, 자리 비우면 성공 ---
+  bool seated = now - lastNearAt < 10000;      // 10초 안에 감지됐으면 앉아 있는 걸로 봄 (센서 튐 방지)
+  if (seated) {
+    if (!wasSeated && breakEarned) {           // 쉬고 돌아옴 → 칭찬 + 돌봄 점수
+      breakEarned = false;
+      addInterest(2);
+      mood = min(mood + 15, 100.0f);
+      startEvent(E_HAPPY, M_GRIN, true, T_GOOD, A_HOP, 2500, SND_HELLO, "break_ok");
+      lastCareAt = 0;
+      addCare(3);
+    }
+    if (lastSitTick) sitMs += now - lastSitTick;
+  } else {
+    unsigned long away = now - lastNearAt;
+    if (breakAsked && away > BREAK_AWAY_MS) { breakAsked = false; breakEarned = true; sitMs = 0; }
+    if (away > REST_RESET_MS) sitMs = 0;       // 알아서 오래 쉬었으면 초기화
+  }
+  wasSeated = seated;
+  lastSitTick = now;
+  if (!lonelyShown && !breakEarned && !sleeping && now - lastNearAt > 180000UL && !inEvent(now)) {
     lonelyShown = true;                        // 3분 넘게 아무도 없음
     startEvent(E_SAD, M_FLAT, false, T_WHERE, A_NONE, 2500, SND_SAD, "lonely");
   }
@@ -822,6 +874,12 @@ void loop() {
     static bool oddSec = false;
     oddSec = !oddSec;
     if (oddSec) sendFuzzy();
+    breakUrge = inferBreak();
+    if (breakUrge >= 0.6 && wasSeated && !sleeping && !inEvent(now) && !listening && now - lastBreakAsk > BREAK_GAP_MS) {
+      lastBreakAsk = now;
+      if (!breakAsked) { breakAsked = true; startEvent(E_WOW, M_O, false, T_BREAK, A_HOP, 3000, SND_BREAK, "break_ask"); }
+      else             startEvent(E_SAD, M_FLAT, false, T_NAG, A_NONE, 3000, SND_BREAK, "break_nag");
+    }
     if (!sleeping && energy < 35 && !inEvent(now) && !listening && now - lastSleepyAsk > 300000UL) {
       lastSleepyAsk = now;                    // 졸리면 재워달라고 함 (5분에 한 번)
       startEvent(E_SLEEP, M_O, false, T_TUCKME, A_NONE, 2500, SND_YAWN, "sleepy");
