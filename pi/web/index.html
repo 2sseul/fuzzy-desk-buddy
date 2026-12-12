@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>버디</title>
+<style>
+  :root {
+    --bg: #FFF1F6; --egg: #C9B8F5; --egg-dark: #A894E8; --lcd: #CFE6C4; --lcd-ink: #2F4A3A;
+    --me: #B9A3F2; --edge: #F3D2E0; --ink: #5A4652; --sub: #B497A6; --pink: #FF8FB1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font-family: "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Noto Sans CJK KR", sans-serif; }
+  body { display: flex; justify-content: center; }
+  .app { width: 100%; max-width: 400px; height: 100dvh; display: flex; flex-direction: column; }
+  #egg { width: 100%; aspect-ratio: 380 / 430; display: block; cursor: pointer; touch-action: manipulation; }
+  #chat { flex: 1; overflow-y: auto; padding: 6px 14px 10px; scroll-behavior: smooth; }
+  .row { display: flex; align-items: flex-end; gap: 8px; margin: 8px 0; }
+  .row.me { justify-content: flex-end; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--lcd); border: 2px solid #8FA98A;
+    flex: none; image-rendering: pixelated; }
+  .bubble { position: relative; max-width: 68%; padding: 9px 14px; border-radius: 16px; font-size: 14px;
+    line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; }
+  .buddy .bubble { background: #fff; border: 2px solid var(--edge); border-bottom-left-radius: 4px; }
+  .me .bubble { background: var(--me); color: #fff; border-bottom-right-radius: 4px; }
+  .cap { font-size: 11px; color: var(--sub); margin: -4px 4px 4px; }
+  .cap.right { text-align: right; }
+  .cap.left { margin-left: 46px; }
+  .typing span { display: inline-block; width: 6px; height: 6px; margin: 0 2px; border-radius: 50%;
+    background: var(--sub); animation: hop 1s infinite; }
+  .typing span:nth-child(2) { animation-delay: .15s; } .typing span:nth-child(3) { animation-delay: .3s; }
+  @keyframes hop { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-5px); } }
+  form { display: flex; gap: 8px; padding: 8px 14px 14px; }
+  input { flex: 1; min-width: 0; border: 2px solid var(--edge); border-radius: 22px; padding: 11px 16px;
+    font: inherit; font-size: 15px; color: var(--ink); background: #fff; outline: none; }
+  input:focus { border-color: var(--pink); }
+  button { width: 46px; height: 46px; border: 0; border-radius: 50%; background: var(--pink); color: #fff;
+    font-size: 20px; cursor: pointer; flex: none; }
+  button:disabled { background: var(--edge); }
+</style>
+</head>
+<body>
+<div class="app">
+  <canvas id="egg" width="760" height="860"></canvas>
+  <div id="chat"></div>
+  <form id="form" autocomplete="off">
+    <input id="msg" placeholder="버디에게 말 걸기…" maxlength="200">
+    <button id="send" aria-label="보내기">♥</button>
+  </form>
+</div>
+<script>
+// 역할: 이 화면은 버디의 '자막과 키보드'. 기분·배고픔·표정은 아두이노 퍼지 결과,
+// 대답은 파이가 '사용자 감정 + 아두이노 몸 상태 + 기억'으로 만든 것을 보여주기만 함.
+const STAGES = {
+  baby: ["......##.......", ".......#.......", "....#######....", "..##.......##..", ".#...........#.", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", ".#...........#.", "..##.......##..", "....#######....", "...##.....##...", "..............."],
+  kid: ["...............", "...............", ".##.........##.", "#..#########..#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", ".#...........#.", "..##.......##..", "....#######....", "...##.....##...", "..............."],
+  adult: [".#...........#.", ".##.........##.", ".#.#.......#.#.", "#...#######...#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", ".#...........#.", "..###########..", "......###......", "...##.....##...", "..............."],
+  king: [".#...#.#.#...#.", ".##..#####..##.", ".#.#.......#.#.", "#...#######...#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", "#.............#", ".#...........#.", "..###########..", "......###......", "...##.....##...", "..............."],
+};
+const EYES = {
+  open: ["...", ".##", ".##", ".##", "..."], blink: ["...", "...", "...", ".##", "..."],
+  happy: ["...", ".#.", "#.#", "...", "..."], sleep: ["...", "...", "#.#", ".#.", "..."],
+  sad: ["..#", ".#.", "...", ".##", ".##"], wow: ["###", "#.#", "#.#", "###", "..."],
+  love: ["...", "#.#", "###", ".#.", "..."], dizzy: ["...", "#.#", ".#.", "#.#", "..."],
+  angry: ["#..", ".#.", "...", ".##", ".##"],
+};
+const MOUTH = {
+  cat: [".....", "#.#.#", ".#.#."], smile: ["#...#", ".###.", "....."], grin: ["#####", ".###.", "....."],
+  frown: [".....", ".###.", "#...#"], o: [".###.", ".#.#.", ".###."], wavy: [".....", ".#.#.", "#.#.#"],
+  nom: [".###.", "#...#", ".###."], flat: [".....", ".###.", "....."],
+};
+const ICONS = { heart: [".#.#.", "#####", "#####", ".###.", "..#.."], rice: ["..#..", ".#o#.", "#ooo#", "#nnn#", "#####"] };
+const STAGE_KO = { baby: "아기", kid: "어린이", adult: "어른", king: "왕" };
+const LABEL_KO = { happy: "기쁨", sad: "슬픔", angry: "화남", neutral: "중립" };
+const LINES = {
+  hello: ["안녕! 왔구나 ☺", "오! 반가워!"], welcome_back: ["돌아왔다!! 보고 싶었어", "어디 갔었어~ 기다렸잖아!"],
+  lonely: ["어디 갔어…? 심심해", "혼자 있으니까 외로워…"], morning: ["좋은 아침! 잘 잤어? ☀", "일어났다! 오늘도 잘 부탁해"],
+  pet: ["골골골~ 기분 좋아 ♥", "더 쓰다듬어줘~"], laugh: ["꺄하하! 간지러워!", "히히히 그만~"],
+  stop: ["그만해애! 이제 진짜 싫어!", "간지럼은 이제 그만!"], dizzy: ["어지러워~ @_@", "세상이 빙글빙글…"],
+  eat: ["냠냠! 맛있다 ♪", "밥 최고야!"], full: ["배불러… 더는 못 먹어", "나 이미 배불러!"],
+  hungry: ["배고파… 조이스틱으로 밥 줘", "꼬르륵… 밥 언제 줘?"], levelup: ["레벨업! 나 좀 컸지? ✨"],
+  evolve: ["진화했다!! 나 달라졌지? ✨"], sleep: ["졸려… zzZ"],
+  sleepy: ["졸려… 조도 센서를 손으로 덮어서 재워줘", "하암… 이불 덮어줘 (조도 센서를 가려줘)"],
+  tuckin: ["이불 덮어줘서 고마워… 잘 자 ♥", "포근하다… 굿나잇"], dark: ["앗 깜깜해! 아직 안 졸린데?", "누가 불 껐어?!"],
+  peekaboo: ["까꿍! 히히", "어디 갔나 했잖아~ 까꿍!"],
+};
+// [눈, 입, 볼터치, 효과]
+const EVENT_FACE = {
+  hello: ["wow", "o", 0, "hop"], welcome_back: ["happy", "grin", 1, "heart"], lonely: ["sad", "flat", 0, null],
+  morning: ["happy", "smile", 1, "star"], pet: ["love", "smile", 1, "heart"], laugh: ["happy", "grin", 1, "hop"],
+  stop: ["angry", "frown", 0, null], dizzy: ["dizzy", "wavy", 0, "shake"], eat: ["happy", "nom", 1, "note"],
+  full: ["sad", "cat", 0, null], hungry: ["sad", "wavy", 0, null], levelup: ["wow", "grin", 1, "star"],
+  evolve: ["wow", "grin", 1, "star"], sleep: ["sleep", "o", 0, null], sleepy: ["sleep", "o", 0, null],
+  tuckin: ["sleep", "smile", 1, "heart"], dark: ["wow", "o", 0, "shake"], peekaboo: ["happy", "grin", 1, "hop"],
+  user_happy: ["happy", "grin", 1, "note"], user_sad: ["sad", "frown", 0, null],
+  user_angry: ["wow", "o", 0, "shake"], user_neutral: ["open", "cat", 0, null],
+};
+const MIND_ROWS = [
+  ["거리", [["가까움", "near"], ["멂", "far"]]], ["밝기", [["어두움", "dark"], ["밝음", "bright"]]],
+  ["관심", [["낮음", "int_low"], ["높음", "int_high"]]], ["불쾌", [["쾌적", "comfy"], ["끈적", "muggy"]]],
+  ["배", [["부름", "full"], ["고픔", "hungry"]]], ["마음", [["밤", "night"], ["외로움", "lonely"]]],
+  ["너", [["기쁨", "u_happy"], ["슬픔", "u_sad"]]],
+  ["판단", [["확신도", "certainty"], ["화남", "u_angry"]]],
+];
+const C = { egg: "#C9B8F5", eggDark: "#A894E8", eggDot: "#DCD0FA", lcd: "#CFE6C4", lcdEdge: "#8FA98A",
+  ink: "#2F4A3A", mid: "#93B88E", light: "#E6F4DE", pink: "#FF8FB1", btn: ["#FFD36E", "#FF9DBB", "#8EDDC0"] };
+const FONT = '"Apple SD Gothic Neo","Pretendard","Noto Sans KR","Noto Sans CJK KR",sans-serif';
+
+const W = 380, H = 430, SX0 = 70, SY0 = 92, SX1 = W - 70, SY1 = 300;
+const cv = document.getElementById("egg"), g = cv.getContext("2d");
+g.scale(2, 2);
+
+const st = { status: {}, fuzzy: {}, report: null, lastId: null, mode: "home", face: null, faceUntil: 0,
+  effect: null, effectUntil: 0, speech: null, speechUntil: 0, blinkUntil: 0, connected: false,
+  particles: [], walkX: 0, walkDir: 1, waiting: false, pressed: null };
+const rand = a => a[Math.floor(Math.random() * a.length)];
+const stageOf = lv => lv >= 9 ? "king" : lv >= 6 ? "adult" : lv >= 3 ? "kid" : "baby";
+
+function compose(stage, eye, mouth, blush) {
+  const grid = STAGES[stage].map(r => r.split(""));
+  for (let r = 3; r < 14; r++) {
+    const idx = grid[r].map((c, i) => c === "#" ? i : -1).filter(i => i >= 0);
+    if (idx.length >= 2) for (let i = idx[0] + 1; i < idx[idx.length - 1]; i++) if (grid[r][i] === ".") grid[r][i] = "o";
+  }
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 3; c++) if (EYES[eye][r][c] === "#") { grid[3 + r][2 + c] = "#"; grid[3 + r][12 - c] = "#"; }
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 5; c++) if (MOUTH[mouth][r][c] === "#") grid[9 + r][5 + c] = "#";
+  if (blush) for (const c of [2, 3, 11, 12]) grid[8][c] = "*";
+  return grid;
+}
+function pixels(ctx, rows, x, y, s, colors) {
+  rows.forEach((row, r) => [...row].forEach((ch, c) => {
+    const f = colors[ch]; if (f) { ctx.fillStyle = f; ctx.fillRect(x + c * s, y + r * s, s - 0.6, s - 0.6); }
+  }));
+}
+function rr(x0, y0, x1, y1, r) {
+  g.beginPath(); g.moveTo(x0 + r, y0); g.arcTo(x1, y0, x1, y1, r); g.arcTo(x1, y1, x0, y1, r);
+  g.arcTo(x0, y1, x0, y0, r); g.arcTo(x0, y0, x1, y0, r); g.closePath();
+}
+function text(t, x, y, size, color, align = "center", bold = false) {
+  g.font = `${bold ? "700 " : ""}${size}px ${FONT}`; g.fillStyle = color; g.textAlign = align; g.textBaseline = "middle";
+  g.fillText(t, x, y);
+}
+function eggPath(cx, top, bottom, hw) {
+  g.beginPath();
+  const h = bottom - top;
+  for (let i = 0; i <= 360; i += 4) {
+    const a = i * Math.PI / 180, y = Math.cos(a), x = Math.sin(a), w = hw * (0.86 + 0.14 * -y);
+    const px = cx + x * w, py = top + h / 2 - y * h / 2;
+    i ? g.lineTo(px, py) : g.moveTo(px, py);
+  }
+  g.closePath();
+}
+const buttons = () => [[W / 2 - 92, SY1 + 70, "home", "집"], [W / 2, SY1 + 84, "mind", "마음"], [W / 2 + 92, SY1 + 70, "log", "기록"]];
+
+function drawEgg() {
+  g.strokeStyle = C.eggDark; g.lineWidth = 5; g.beginPath(); g.ellipse(W / 2, 20, 16, 14, 0, 0, Math.PI * 2); g.stroke();
+  eggPath(W / 2 + 3, 24, H - 4, 166); g.fillStyle = C.eggDark; g.fill();
+  eggPath(W / 2, 20, H - 10, 164); g.fillStyle = C.egg; g.fill();
+  g.fillStyle = C.eggDot;
+  for (const [x, y] of [[52, 120], [W - 58, 140], [44, 300], [W - 46, 290], [90, 380], [W - 96, 386], [W / 2, 52]]) {
+    g.beginPath(); g.arc(x, y, 7, 0, Math.PI * 2); g.fill();
+  }
+  text("♥ BUDDY ♥", W / 2, 72, 11, "#fff", "center", true);
+  rr(SX0 - 12, SY0 - 12, SX1 + 12, SY1 + 12, 26); g.fillStyle = "#fff"; g.fill();
+  rr(SX0, SY0, SX1, SY1, 16); g.fillStyle = C.lcd; g.fill(); g.strokeStyle = C.lcdEdge; g.lineWidth = 2; g.stroke();
+  g.strokeStyle = "#C6DEBB"; g.lineWidth = 1;
+  for (let x = SX0 + 8; x < SX1 - 4; x += 8) { g.beginPath(); g.moveTo(x + .5, SY0 + 4); g.lineTo(x + .5, SY1 - 4); g.stroke(); }
+  buttons().forEach(([bx, by, mode, label], i) => {
+    const down = st.pressed === mode ? 2 : 0;
+    g.fillStyle = C.eggDark; g.beginPath(); g.arc(bx, by + 2, 20, 0, Math.PI * 2); g.fill();
+    g.fillStyle = C.btn[i]; g.beginPath(); g.arc(bx, by + down, 20, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "#fff"; g.lineWidth = 3; g.stroke();
+    text(label, bx, by + 33, 11, st.mode === mode ? "#fff" : "#6B55C9", "center", true);
+  });
+  g.fillStyle = st.connected ? "#4FAF6A" : "#E07A9A"; g.strokeStyle = "#fff"; g.lineWidth = 2;
+  g.beginPath(); g.arc(SX1 - 3, SY0 - 21, 5, 0, Math.PI * 2); g.fill(); g.stroke();
+}
+
+function currentFace(now) {
+  if (st.face && now < st.faceUntil) return st.face;
+  const m = st.status.mood ?? 60, hu = st.status.hunger ?? 0, en = st.status.energy ?? 60;
+  if (en < 25) return ["sleep", "o", 0];
+  if (hu >= 70) return ["sad", "wavy", 0];
+  if ((st.fuzzy.lonely ?? 0) > 0.7) return ["sad", "flat", 0];
+  if (m >= 70) return ["open", "smile", 1];
+  if (m >= 45) return ["open", "cat", 0];
+  return ["sad", "frown", 0];
+}
+function meter(x, y, icon, val) {
+  pixels(g, ICONS[icon], x, y, 3, { "#": C.ink, o: C.light, n: C.ink });
+  const n = Math.round(Math.max(0, Math.min(100, val)) / 25);
+  for (let i = 0; i < 4; i++) { g.fillStyle = i < n ? C.ink : C.mid; g.fillRect(x + 20 + i * 9, y + 3, 6, 9); }
+}
+function drawHome(t, now) {
+  const lv = Math.trunc(st.status.level || 1), stage = stageOf(lv);
+  meter(SX0 + 12, SY0 + 10, "heart", st.status.mood ?? 0);
+  meter(SX1 - 70, SY0 + 10, "rice", 100 - (st.status.hunger ?? 0));
+  let [eye, mouth, blush] = currentFace(now);
+  const sleeping = eye === "sleep";
+  if (eye === "open" && now < st.blinkUntil) eye = "blink";
+  const effect = now < st.effectUntil ? st.effect : null;
+  if (!sleeping && !st.waiting) { st.walkX += 0.5 * st.walkDir; if (Math.abs(st.walkX) > 48 || Math.random() < .004) st.walkDir *= -1; }
+  let bob = sleeping ? 0 : Math.abs(Math.sin(t * 3.2)) * 4;
+  if (effect === "hop") bob = Math.abs(Math.sin(t * 9)) * 14;
+  const shake = effect === "shake" ? Math.sin(t * 40) * 3 : 0, s = 5, floor = SY1 - 26;
+  const cx = W / 2 + st.walkX + shake - 15 * s / 2, cy = floor - 16 * s + 6 - bob;
+  g.strokeStyle = C.mid; g.lineWidth = 2; g.setLineDash([4, 4]);
+  g.beginPath(); g.moveTo(SX0 + 14, floor + 2); g.lineTo(SX1 - 14, floor + 2); g.stroke(); g.setLineDash([]);
+  pixels(g, compose(stage, eye, mouth, blush), cx, cy, s, { "#": C.ink, o: C.light, "*": C.pink });
+
+  if (["heart", "note", "star"].includes(effect) && Math.random() < .35)
+    st.particles.push([cx + Math.random() * 75, cy + 8, 1 + Math.random() * .8, { heart: "♥", note: "♪", star: "★" }[effect], 1.2]);
+  if (sleeping && Math.random() < .06) st.particles.push([cx + 75, cy + 6, .7, "z", 1.8]);
+  st.particles = st.particles.filter(p => { p[1] -= p[2]; p[4] -= .05; return p[4] > 0 && p[1] > SY0 + 30; });
+  st.particles.forEach(p => text(p[3], p[0], p[1], 13, p[3] === "♥" ? C.pink : C.ink, "center", true));
+
+  if (st.speech && now < st.speechUntil) {
+    const s2 = st.speech.length <= 15 ? st.speech : st.speech.slice(0, 14) + "…";
+    const tx = Math.min(Math.max(W / 2 + st.walkX, SX0 + 80), SX1 - 80);
+    g.font = `10px ${FONT}`; const w = g.measureText(s2).width;
+    rr(tx - w / 2 - 8, SY0 + 41, tx + w / 2 + 8, SY0 + 59, 9); g.fillStyle = "#fff"; g.fill();
+    g.strokeStyle = C.ink; g.lineWidth = 2; g.stroke();
+    g.beginPath(); g.moveTo(tx - 5, SY0 + 58); g.lineTo(tx + 5, SY0 + 58); g.lineTo(tx, SY0 + 64); g.fillStyle = "#fff"; g.fill();
+    text(s2, tx, SY0 + 50, 10, C.ink);
+  }
+  text(`Lv${lv} ${STAGE_KO[stage]}`, SX0 + 14, SY1 - 12, 11, C.ink, "left", true);
+  if (st.status.temp_c != null) text(`${st.status.temp_c.toFixed(0)}℃ ${(st.status.humid ?? 0).toFixed(0)}%`, SX1 - 14, SY1 - 12, 10, C.ink, "right");
+}
+function drawMind() {
+  text("버디 마음속 · 퍼지 소속도", W / 2, SY0 + 16, 11, C.ink, "center", true);
+  if (!Object.keys(st.fuzzy).length) { text("아두이노 연결을 기다리는 중…", W / 2, (SY0 + SY1) / 2, 11, C.ink); return; }
+  let y = SY0 + 34;
+  for (const [title, pair] of MIND_ROWS) {
+    text(title, SX0 + 12, y + 6, 10, C.ink, "left", true);
+    pair.forEach(([label, key], j) => {
+      const x = SX0 + 44 + j * 98, v = Math.max(0, Math.min(1, st.fuzzy[key] ?? 0));
+      text(label, x, y + 6, 10, C.ink, "left");
+      for (let k = 0; k < 5; k++) { g.fillStyle = v >= (k + .5) / 5 ? C.ink : C.mid; g.fillRect(x + 40 + k * 9, y + 1, 6, 10); }
+    });
+    y += 18;
+  }
+  g.fillStyle = C.mid; g.fillRect(SX0 + 12, y + 2, SX1 - SX0 - 24, 1);
+  text(`→ 기분 ${Math.round(st.status.mood ?? 0)}   활력 ${Math.round(st.status.energy ?? 0)}`, W / 2, y + 15, 12, C.ink, "center", true);
+}
+function drawLog() {
+  text("오늘의 돌봄 기록", W / 2, SY0 + 16, 11, C.ink, "center", true);
+  const rep = st.report;
+  if (!rep) { text("기록을 불러오는 중…", W / 2, (SY0 + SY1) / 2, 11, C.ink); return; }
+  let y = SY0 + 40;
+  for (const label of ["밥", "쓰다듬기", "재워주기", "간지럼", "까꿍"]) {
+    text(label, SX0 + 24, y, 11, C.ink, "left");
+    text(`${rep.care?.[label] ?? 0}번`, SX1 - 24, y, 11, C.ink, "right", true);
+    y += 20;
+  }
+  g.fillStyle = C.mid; g.fillRect(SX0 + 16, y - 8, SX1 - SX0 - 32, 1);
+  text(`대화 ${rep.chats ?? 0}번`, SX0 + 24, y + 6, 11, C.ink, "left");
+  const emo = rep.emotions || {}, top = Object.keys(emo).sort((a, b) => emo[b] - emo[a])[0];
+  if (top) text(`오늘 주로 ${LABEL_KO[top] || top}`, SX1 - 24, y + 6, 11, C.ink, "right");
+}
+
+const t0 = performance.now();
+function frame() {
+  const now = Date.now(), t = (performance.now() - t0) / 1000;
+  g.clearRect(0, 0, W, H);
+  drawEgg();
+  if (st.mode === "home") drawHome(t, now); else if (st.mode === "mind") drawMind(); else drawLog();
+  if (Math.random() < .02) st.blinkUntil = now + 150;
+  requestAnimationFrame(frame);
+}
+
+cv.addEventListener("pointerdown", e => {
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+  for (const [bx, by, mode] of buttons()) {
+    if ((x - bx) ** 2 + (y - by) ** 2 <= 24 ** 2) {
+      st.pressed = mode; st.mode = mode; if (mode === "log") fetchReport();
+      setTimeout(() => st.pressed = null, 150); return;
+    }
+  }
+  if (st.mode === "home" && y >= SY0 + 6 && y <= SY0 + 30)   // 게이지 아이콘: 돌봄은 실물 버디로
+    hint(x < W / 2 ? "쓰다듬기는 내 조이스틱을 좌우로 흔들어줘!" : "밥은 조이스틱을 위나 아래로 꾹! 진짜 내 몸으로 줘야 먹어");
+});
+function hint(s) { st.speech = s; st.speechUntil = Date.now() + 3500; }
+
+// ---------------- 대화
+const chat = document.getElementById("chat");
+function avatar() {
+  const c = document.createElement("canvas"); c.width = 34; c.height = 34; c.className = "avatar";
+  const ctx = c.getContext("2d"); const mini = compose("kid", "happy", "cat", 1).slice(2, 14).map(r => r.slice(2, 13).join(""));
+  pixels(ctx, mini, 6, 5, 2, { "#": C.ink, o: C.light, "*": C.pink }); return c;
+}
+function addBubble(textValue, mine, caption) {
+  const row = document.createElement("div"); row.className = "row " + (mine ? "me" : "buddy");
+  if (!mine) row.appendChild(avatar());
+  const b = document.createElement("div"); b.className = "bubble";
+  if (textValue === null) { b.classList.add("typing"); b.innerHTML = "<span></span><span></span><span></span>"; }
+  else b.textContent = textValue;
+  row.appendChild(b); chat.appendChild(row);
+  if (caption) { const c = document.createElement("div"); c.className = "cap " + (mine ? "right" : "left"); c.textContent = caption; chat.appendChild(c); }
+  chat.scrollTop = chat.scrollHeight;
+  return row;
+}
+const pending = [];
+function sayBuddy(s, caption) {
+  if (st.waiting) { pending.push(s); return; }
+  addBubble(s, false, caption); hint(s);
+}
+document.getElementById("form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const input = document.getElementById("msg"), btn = document.getElementById("send"), msg = input.value.trim();
+  if (!msg || st.waiting) return;
+  input.value = "";
+  addBubble(msg, true);
+  const typing = addBubble(null, false);
+  st.waiting = true; btn.disabled = true;
+  let res;
+  try { res = await (await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: msg }) })).json(); }
+  catch (err) { res = { error: String(err) }; }
+  typing.remove(); st.waiting = false; btn.disabled = false;
+  if (res.error) sayBuddy("파이랑 연결이 안 돼…");
+  else {
+    const p = res.probs || {}, top = Object.keys(p).sort((a, b) => p[b] - p[a])[0] || "neutral";
+    const cap = document.createElement("div"); cap.className = "cap right";
+    cap.textContent = `${LABEL_KO[top]} ${Math.round((p[top] || 0) * 100)}% · ${(res.latency || 0).toFixed(1)}초 · ${res.backend === "mac" ? "맥 판정" : "파이 판정"}`;
+    chat.appendChild(cap);
+    sayBuddy(res.reply || "응응!", res.why && res.why.length ? "버디 상태: " + res.why.join(", ") : null);
+  }
+  pending.splice(0).forEach(s => addBubble(s, false));
+  input.focus();
+});
+
+// ---------------- 상태 (1초마다)
+async function poll() {
+  try {
+    const snap = await (await fetch(`/state?since=${st.lastId || 0}`)).json();
+    st.connected = true;
+    st.status = snap.status && Object.keys(snap.status).length ? snap.status : st.status;
+    st.fuzzy = snap.fuzzy && Object.keys(snap.fuzzy).length ? snap.fuzzy : st.fuzzy;
+    if (st.lastId === null) st.lastId = snap.last_id || 0;
+    else for (const ev of snap.events || []) {
+      st.lastId = Math.max(st.lastId, ev.id);
+      if (LINES[ev.key]) sayBuddy(rand(LINES[ev.key]));
+      const f = EVENT_FACE[ev.key];
+      if (f) { st.face = f.slice(0, 3); st.faceUntil = Date.now() + 3000; if (f[3]) { st.effect = f[3]; st.effectUntil = Date.now() + 2000; } }
+      if (st.mode === "log") fetchReport();
+    }
+  } catch (err) { st.connected = false; }
+  setTimeout(poll, 1000);
+}
+async function fetchReport() {
+  try { st.report = await (await fetch("/report")).json(); } catch (err) { /* 다음에 다시 */ }
+}
+
+sayBuddy("안녕! 나한테 하고 싶은 말을 적어줘 ☺");
+poll();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
