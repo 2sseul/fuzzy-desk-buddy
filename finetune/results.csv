@@ -1,0 +1,5 @@
+model,set,n,accuracy,macro_f1,latency_mean_s_mac,pred_counts
+Qwen2.5-0.5B-Instruct,kote,160,0.25,0.103,0.33,"{""happy"": 155, ""sad"": 0, ""angry"": 0, ""neutral"": 5}"
+Qwen2.5-0.5B-Instruct,buddy,80,0.25,0.108,0.27,"{""happy"": 73, ""sad"": 0, ""angry"": 0, ""neutral"": 7}"
+Qwen2.5-0.5B-Instruct + LoRA,kote,160,0.644,0.642,0.39,"{""happy"": 39, ""sad"": 49, ""angry"": 56, ""neutral"": 16}"
+Qwen2.5-0.5B-Instruct + LoRA,buddy,80,0.537,0.445,0.38,"{""happy"": 36, ""sad"": 35, ""angry"": 9, ""neutral"": 0}"
