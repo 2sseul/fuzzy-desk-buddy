@@ -46,8 +46,8 @@
 const bool LIGHT_INVERT = true;   // 손으로 가렸을 때 밝기가 올라가면 false로
 
 // ---------------- 다마고치 설정 ----------------
-const unsigned long HUNGER_STEP_MS = 60000;  // 1분마다 배고픔 증가
-const uint8_t HUNGER_AWAKE = 2;              // 깨어 있을 때 +2 (약 50분이면 배고픔 최대)
+const unsigned long HUNGER_STEP_MS = 180000; // 3분마다 배고픔 증가
+const uint8_t HUNGER_AWAKE = 2;              // 깨어 있을 때 +2 (밥을 먹고 약 1시간 반 뒤에 배고파함)
 const uint8_t HUNGER_SLEEP = 1;              // 잘 때 +1
 const uint8_t FEED_AMOUNT  = 30;             // 밥 한 번에 -30
 const uint8_t CARE_PER_LEVEL = 20;           // 돌봄 점수 20점마다 레벨업
