@@ -83,6 +83,69 @@ def classify(text, model, prompt=None, json_mode=True):
     return probs, latency
 
 
+# ---------------------------------------------------------------- 맥 협업 추론 + 자동 대체
+class Accelerator:
+    """같은 와이파이의 맥(파인튜닝한 0.5B, MLX 서버)에 감정 판정을 맡기고,
+    맥이 꺼져 있거나 응답이 늦으면 파이가 직접 판정 (대화는 집 밖으로 나가지 않음).
+    맥 서버: finetune/serve_mac.sh  (mlx_lm.server, OpenAI 호환 API)"""
+
+    def __init__(self, url, check_every=10, timeout=4.0, watch=True):
+        self.url = url.rstrip("/") if url else ""
+        self.timeout = timeout
+        self.alive = False
+        self.last_check = 0.0
+        self.check_every = check_every
+        self.lock = threading.Lock()
+        if self.url and watch:
+            threading.Thread(target=self._watch, daemon=True).start()
+
+    def _ping(self):
+        try:
+            requests.get(self.url + "/v1/models", timeout=1.0).raise_for_status()
+            return True
+        except requests.RequestException:
+            return False
+
+    def _watch(self):
+        while True:
+            ok = self._ping()
+            if ok != self.alive:
+                print(f"  [협업] 맥 {'연결됨' if ok else '끊김 → 파이 단독 판정'}")
+            self.alive = ok
+            time.sleep(self.check_every)
+
+    def classify(self, text):
+        t0 = time.time()
+        r = requests.post(self.url + "/v1/chat/completions", timeout=self.timeout, json={
+            "messages": [{"role": "user", "content": ZERO_SHOT_PROMPT.format(text=text)}],
+            "temperature": 0, "max_tokens": 60})
+        r.raise_for_status()
+        content = r.json()["choices"][0]["message"]["content"]
+        m = re.search(r"\{.*?\}", content, re.S)
+        data = json.loads(m.group(0))
+        probs = [max(0.0, float(data.get(k, 0))) for k in LABELS]
+        s = sum(probs) or 1.0
+        return [p / s for p in probs], time.time() - t0
+
+
+ACCEL = Accelerator(os.environ.get("BUDDY_ACCEL", "http://iseului-MacBookPro.local:8080"))
+
+
+def classify_auto(text, model, accel=None):
+    """맥이 살아 있으면 맥에서, 실패하면 바로 파이에서. (probs, latency, 판정 장소) 반환"""
+    accel = accel or ACCEL
+    t0 = time.time()
+    if accel.url and accel.alive:
+        try:
+            probs, lat = accel.classify(text)
+            return probs, lat, "mac"
+        except (requests.RequestException, ValueError, KeyError, AttributeError):
+            accel.alive = False          # 다음 확인 때까지 파이로 판정
+            print("  [협업] 맥 응답 실패 → 파이로 대체")
+    probs, _ = classify(text, model)
+    return probs, time.time() - t0, "pi"
+
+
 # ---------------------------------------------------------------- 아두이노
 class Arduino:
     STATUS_KEYS = ["light", "dist_cm", "temp_c", "interest", "mood", "energy", "hunger", "level",
@@ -176,7 +239,7 @@ class Arduino:
 
     def snapshot(self, since=0):
         with self.lock:
-            return {"status": dict(self.status), "fuzzy": dict(self.fuzzy),
+            return {"status": dict(self.status), "fuzzy": dict(self.fuzzy), "accel": ACCEL.alive,
                     "events": [{"id": i, "key": k} for i, k in self.events if i > since],
                     "last_id": self.next_id - 1}
 
@@ -344,25 +407,26 @@ def compose_reply(text, top, status, fuzzy, memory):
     return base, why
 
 
-def log_emotion(text, probs, latency, model):
-    path = "logs/emotion_log.csv"
+def log_emotion(text, probs, latency, model, backend="pi"):
+    path = "logs/emotion_log_v2.csv"   # 판정 장소(backend) 열이 추가된 기록
     new = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["time", "model", "text"] + LABELS + ["latency_s"])
-        w.writerow([datetime.now().isoformat(timespec="seconds"), model, text]
+            w.writerow(["time", "backend", "model", "text"] + LABELS + ["latency_s"])
+        used = "buddy-emo(mac)" if backend == "mac" else model
+        w.writerow([datetime.now().isoformat(timespec="seconds"), backend, used, text]
                    + [f"{p:.3f}" for p in probs] + [f"{latency:.2f}"])
 
 
 def handle_text(text, ard, model):
-    probs, latency = classify(text, model)
+    probs, latency, backend = classify_auto(text, model)
     msg = "E," + ",".join(f"{p:.2f}" for p in probs)
     ard.send(msg)
-    log_emotion(text, probs, latency, model)
+    log_emotion(text, probs, latency, model, backend)
     pretty = "  ".join(f"{k}={p:.2f}" for k, p in zip(LABELS, probs))
-    print(f'  "{text}"  →  {pretty}  ({latency:.1f}s)')
-    return probs, latency
+    print(f'  "{text}"  →  {pretty}  ({latency:.1f}s, {backend})')
+    return probs, latency, backend
 
 
 # ---------------------------------------------------------------- 실행 모드
@@ -443,7 +507,7 @@ def run_server(ard, model, port):
             with busy:
                 ard.send("L1")
                 try:
-                    probs, latency = handle_text(text, ard, model)
+                    probs, latency, backend = handle_text(text, ard, model)
                 except Exception as e:  # Ollama가 꺼져 있을 때 등
                     ard.send("L0")
                     return self._json(500, {"error": str(e)})
@@ -451,7 +515,7 @@ def run_server(ard, model, port):
             snap = ard.snapshot(10 ** 9)
             reply, why = compose_reply(text, top, snap["status"], snap["fuzzy"], memory)
             memory.add_chat(text, top)
-            self._json(200, {"probs": dict(zip(LABELS, probs)), "latency": latency,
+            self._json(200, {"probs": dict(zip(LABELS, probs)), "latency": latency, "backend": backend,
                              "reply": reply, "why": why})
 
         def log_message(self, *a):
