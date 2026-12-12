@@ -23,7 +23,11 @@
  * 파이 ↔ 아두이노 (USB 시리얼 9600bps, 한 줄씩)
  *   파이 → 아두이노:  E,기쁨,슬픔,화남,중립   L1(듣는 중) / L0(듣기 끝)   T,시,분 (현재 시각)
  *   아두이노 → 파이:  S,밝기,거리,온도,관심도,기분,활력,배고픔,레벨,습도,불쾌지수  (1초마다)
- *                     F,퍼지 소속도 17개  (2초마다, 순서는 sendFuzzy 참고)
+ *                     F,퍼지 소속도 17개 + 확신도  (2초마다, 순서는 sendFuzzy 참고)
+ *   파이 → 아두이노:  P,L,a,b,c,d,e  (적응형 밝기 소속함수 경계값, 파이가 센서 기록으로 계산)
+ *
+ * 불확실성 가중 융합: SLM 감정 확률 p의 엔트로피 H(p)로 확신도 c = 1 - H(p)/ln4 를 구하고
+ *   사용자 감정 소속도 μ_k = p_k × c × (시간 감쇠) 로 퍼지 규칙에 넣음 → 애매한 분류는 덜 반영
  *                     V,<이벤트>  (hello, pet, laugh, eat, full, hungry, levelup, sleep 등)
  *
  * 라이브러리: LiquidCrystal I2C (Frank de Brabander), DHT sensor library (Adafruit)
@@ -214,6 +218,18 @@ float hourNow() {                    // 아두이노엔 시계가 없어 파이�
   return h;
 }
 float pHappy = 0, pSad = 0, pAngry = 0, pNeutral = 0;
+float certainty = 0;                 // SLM 분류 확신도 (0: 완전히 헷갈림, 1: 확실)
+
+// 정규화 엔트로피로 확신도 계산: c = 1 - H(p) / ln(4)
+float calcCertainty(float a, float b, float c, float d) {
+  float p[4] = {a, b, c, d}, sum = a + b + c + d, h = 0;
+  if (sum <= 0) return 0;
+  for (uint8_t i = 0; i < 4; i++) {
+    float q = p[i] / sum;
+    if (q > 0.0001) h -= q * log(q);
+  }
+  return constrain(1.0 - h / log(4.0), 0.0, 1.0);
+}
 unsigned long lastEmotionAt = 0;
 const unsigned long EMOTION_FADE_MS = 30000;
 bool listening = false;
@@ -228,6 +244,15 @@ uint8_t stageOf(uint8_t lv) { return lv >= 9 ? 3 : lv >= 6 ? 2 : lv >= 3 ? 1 : 0
 
 // EEPROM 저장 (전원을 꺼도 키운 기록 유지)
 struct Save { uint16_t magic; uint16_t care; uint8_t hunger; };
+
+// 밝기 소속함수 경계값: 어두움 lowSh(a,b), 보통 tri(a,c,e), 밝음 highSh(d,e)  — 파이가 P,L 로 보정
+struct LightMF { uint16_t magic; float a, b, c, d, e; };
+LightMF lmf = {0xA11E, 0.10, 0.25, 0.35, 0.45, 0.65};
+const int LMF_ADDR = 32;
+void loadLightMF() {
+  LightMF t; EEPROM.get(LMF_ADDR, t);
+  if (t.magic == 0xA11E && t.a < t.b && t.b < t.c && t.c <= t.d && t.d <= t.e) lmf = t;
+}
 const uint16_t SAVE_MAGIC = 0xB0D1;
 
 void loadPet() {
@@ -255,9 +280,9 @@ float C_comfy, C_muggy, H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_a
 
 void fuzzify() {
   // 실측: 어두운 방 0.25 안팎, 손으로 덮으면 0.05 근처
-  L_dark   = lowSh(lightLv, 0.1, 0.25);
-  L_mid    = tri(lightLv, 0.15, 0.35, 0.6);
-  L_bright = highSh(lightLv, 0.4, 0.6);
+  L_dark   = lowSh(lightLv, lmf.a, lmf.b);
+  L_mid    = tri(lightLv, lmf.a, lmf.c, lmf.e);
+  L_bright = highSh(lightLv, lmf.d, lmf.e);
   D_near = lowSh(distCm, 30, 50);
   D_mid  = tri(distCm, 30, 60, 100);
   D_far  = highSh(distCm, 70, 100);
@@ -279,6 +304,7 @@ void fuzzify() {
     unsigned long dt = millis() - lastEmotionAt;
     if (dt < EMOTION_FADE_MS) w = 1.0 - (float)dt / EMOTION_FADE_MS;
   }
+  w *= certainty;                     // 불확실성 가중: 애매하게 분류됐으면 덜 반영
   U_happy = pHappy * w;  U_sad = pSad * w;  U_angry = pAngry * w;  U_neutral = pNeutral * w;
 }
 
@@ -437,6 +463,19 @@ uint8_t lineLen = 0;
 
 void handleLine(char *s) {
   if (s[0] == 'L') { listening = (s[1] == '1'); if (listening) sleeping = false; return; }
+  if (s[0] == 'P' && s[1] == ',' && s[2] == 'L' && s[3] == ',') {   // P,L,a,b,c,d,e
+    float v[5]; uint8_t n = 0;
+    char *tok = strtok(s + 4, ",");
+    while (tok && n < 5) { v[n++] = atof(tok); tok = strtok(NULL, ","); }
+    if (n == 5 && v[0] >= 0 && v[0] < v[1] && v[1] < v[2] && v[2] <= v[3] && v[3] <= v[4] && v[4] <= 1) {
+      lmf.a = v[0]; lmf.b = v[1]; lmf.c = v[2]; lmf.d = v[3]; lmf.e = v[4];
+      EEPROM.put(LMF_ADDR, lmf);
+      Serial.println(F("A,P,ok"));
+    } else {
+      Serial.println(F("A,P,bad"));
+    }
+    return;
+  }
   if (s[0] == 'T' && s[1] == ',') {          // T,시,분
     char *hh = strtok(s + 2, ","), *mm = strtok(NULL, ",");
     if (hh && mm) { hourBase = atoi(hh) + atoi(mm) / 60.0; hourSetAt = millis(); }
@@ -449,12 +488,14 @@ void handleLine(char *s) {
     while (tok && idx < 4) { v[idx++] = atof(tok); tok = strtok(NULL, ","); }
     if (idx < 4) return;
     pHappy = v[0]; pSad = v[1]; pAngry = v[2]; pNeutral = v[3];
+    certainty = calcCertainty(pHappy, pSad, pAngry, pNeutral);
     lastEmotionAt = millis();
     listening = false;
     addInterest(1.0);
     addCare(2);
     float mx = max(max(pHappy, pSad), max(pAngry, pNeutral));
-    if (mx == pHappy)      startEvent(E_HAPPY, M_GRIN, true,  T_YAY,   A_HOP,  2500, SND_SING, "user_happy");
+    if (certainty < 0.15)  startEvent(E_OPEN,  M_CAT,  false, T_MHM,   A_NONE, 2000, SND_MHM,  "user_neutral");  // 너무 애매하면 그냥 끄덕
+    else if (mx == pHappy) startEvent(E_HAPPY, M_GRIN, true,  T_YAY,   A_HOP,  2500, SND_SING, "user_happy");
     else if (mx == pSad)   startEvent(E_SAD,   M_FLAT, false, T_OK,    A_NONE, 2500, SND_SAD,  "user_sad");
     else if (mx == pAngry) startEvent(E_WOW,   M_O,    false, T_SORRY, A_NONE, 2500, SND_GRUMPY, "user_angry");
     else                   startEvent(E_OPEN,  M_CAT,  false, T_MHM,   A_NONE, 2000, SND_MHM,  "user_neutral");
@@ -489,7 +530,7 @@ void sendStatus() {
 // 퍼지 소속도 (앱의 '마음' 화면용)
 void sendFuzzy() {
   float v[] = {D_near, D_mid, D_far, L_dark, L_bright, I_low, I_high, C_comfy, C_muggy,
-               H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral};
+               H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral, certainty};
   Serial.print(F("F"));
   for (uint8_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) { Serial.print(','); Serial.print(v[i], 2); }
   Serial.println();
@@ -627,6 +668,7 @@ void setup() {
   lastTilt = digitalRead(PIN_TILT);
   randomSeed(analogRead(A3));
   loadPet();
+  loadLightMF();
   startEvent(E_HAPPY, M_GRIN, true, T_HELLO, A_HOP, 1800, SND_HELLO, "hello");
 }
 
