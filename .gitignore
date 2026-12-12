@@ -1,10 +1,16 @@
-# 실행 로그
+# 실행 로그·기억
 logs/
-*.csv
+pi/data/
+*.csv.tmp
 
-# 모델 파일
+# 모델 파일 (용량 큼, 스크립트로 재생성)
 models/
 vosk-model-*/
+finetune/data/
+finetune/fused/
+finetune/*.gguf
+finetune/Modelfile
+finetune/adapters/0*_adapters.safetensors
 
 # Python
 __pycache__/
