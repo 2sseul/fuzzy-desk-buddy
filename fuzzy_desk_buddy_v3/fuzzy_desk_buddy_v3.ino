@@ -3,6 +3,7 @@
  *
  *  - 16x2 LCD에 커스텀 도트 캐릭터가 계속 살아 있음 (깜빡임, 두리번, 걸어다님)
  *  - 다마고치 요소: 배고픔·애정 게이지, 밥 주기, 돌봄 점수로 레벨업 (EEPROM에 저장)
+ *  - 진화: 아기(Lv1~2, 새싹) → 어린이(Lv3~5) → 어른(Lv6~8, 방울) → 왕(Lv9, 왕관)
  *  - 센서 + 상호작용 + 배고픔 + 사용자 감정(SLM)을 퍼지 추론해 기분·활력 결정
  *  - 말풍선(LCD)과 효과음(부저)으로 반응, 파이에는 V,<이벤트> 로 알려 음성 출력에 활용 가능
  *
@@ -58,7 +59,13 @@ DHT dht(PIN_DHT, DHT11);
 // ======================================================
 //            캐릭터 도트 (sprite_preview.py 로 디자인)
 // ======================================================
-const uint16_t BASE_ROWS[16] PROGMEM = {0x1004, 0x280A, 0x27F2, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x2002, 0x1004, 0x0FF8, 0x0000, 0x0000};
+// 진화 단계별 몸 모양: 아기(Lv1~2) / 어린이(Lv3~5) / 어른(Lv6~8) / 왕(Lv9)
+const uint16_t BASE_ROWS[4][16] PROGMEM = {
+  {0x0180, 0x0080, 0x07F0, 0x180C, 0x2002, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x2002, 0x180C, 0x07F0, 0x0000, 0x0000},  // baby
+  {0x0000, 0x0000, 0x3006, 0x4FF9, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x2002, 0x180C, 0x07F0, 0x0000, 0x0000},  // kid
+  {0x2002, 0x3006, 0x280A, 0x47F1, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x2002, 0x1FFC, 0x01C0, 0x0000, 0x0000},  // adult
+  {0x22A2, 0x33E6, 0x280A, 0x47F1, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x4001, 0x2002, 0x1FFC, 0x01C0, 0x0000, 0x0000},  // king
+};
 const uint16_t FEET_ROWS[2] PROGMEM = {0x0C18, 0x0630};
 enum Eye { E_OPEN, E_BLINK, E_HAPPY, E_SLEEP, E_SAD, E_ANGRY, E_WOW, E_LOVE, E_DIZZY, E_LOOKL, E_LOOKR };
 const uint8_t EYE_PAT[][5] PROGMEM = {
@@ -95,9 +102,9 @@ uint8_t bodyNew[6][8], bodyShown[6][8];
 
 uint8_t rev3(uint8_t b) { return ((b & 1) << 2) | (b & 2) | ((b >> 2) & 1); }
 
-void composeBody(uint8_t eye, uint8_t mouth, bool blush, uint8_t foot) {
+void composeBody(uint8_t stage, uint8_t eye, uint8_t mouth, bool blush, uint8_t foot) {
   uint16_t rows[16];
-  for (uint8_t r = 0; r < 16; r++) rows[r] = pgm_read_word(&BASE_ROWS[r]);
+  for (uint8_t r = 0; r < 16; r++) rows[r] = pgm_read_word(&BASE_ROWS[stage][r]);
   rows[14] = pgm_read_word(&FEET_ROWS[foot & 1]);
   bool mirror = !((EYE_NO_MIRROR >> eye) & 1);
   for (uint8_t r = 0; r < 5; r++) {
@@ -168,6 +175,7 @@ const uint16_t SND_SING[]    PROGMEM = {1568, 110, 1760, 110, 1976, 110, 1568, 1
 const uint16_t SND_SAD[]     PROGMEM = {1319, 180, 1175, 180, 1047, 260, 0, 0};
 const uint16_t SND_YAWN[]    PROGMEM = {880, 200, 660, 320, 0, 0};
 const uint16_t SND_MHM[]     PROGMEM = {1319, 70, 0, 60, 1319, 70, 0, 0};
+const uint16_t SND_EVOLVE[]  PROGMEM = {1047, 80, 1319, 80, 1568, 80, 2093, 120, 0, 60, 1568, 80, 2093, 80, 2637, 300, 0, 0};
 const uint16_t SND_WOW[]     PROGMEM = {1047, 70, 1568, 70, 2093, 110, 0, 0};
 
 const uint16_t *sndPtr = NULL;
@@ -199,6 +207,9 @@ bool sleeping = false;
 uint8_t hunger = 30;        // 0 = 배부름, 100 = 매우 배고픔
 uint16_t care = 0;          // 돌봄 점수
 uint8_t level = 1;
+
+// 레벨 → 진화 단계
+uint8_t stageOf(uint8_t lv) { return lv >= 9 ? 3 : lv >= 6 ? 2 : lv >= 3 ? 1 : 0; }
 
 // EEPROM 저장 (전원을 꺼도 키운 기록 유지)
 struct Save { uint16_t magic; uint16_t care; uint8_t hunger; };
@@ -329,6 +340,7 @@ const char T_DIZZY[]   PROGMEM = "dizzy~~";
 const char T_NOM[]     PROGMEM = "nom nom!";
 const char T_FULL[]    PROGMEM = "too full..";
 const char T_LVUP[]    PROGMEM = "level up!";
+const char T_EVOLVE[]  PROGMEM = "evolved!";
 const char T_YAY[]     PROGMEM = "yay! me2!";
 const char T_OK[]      PROGMEM = "it's ok..";
 const char T_SORRY[]   PROGMEM = "s-sorry..";
@@ -353,8 +365,10 @@ void addCare(uint8_t pts) {
   care += pts;
   uint8_t newLv = min(1 + care / CARE_PER_LEVEL, (int)MAX_LEVEL);
   if (newLv > level) {
+    bool evolved = stageOf(newLv) != stageOf(level);
     level = newLv;
-    startEvent(E_WOW, M_GRIN, true, T_LVUP, A_HOP, 2500, SND_LEVELUP, "levelup");
+    if (evolved) startEvent(E_WOW, M_GRIN, true, T_EVOLVE, A_HOP, 3500, SND_EVOLVE, "evolve");
+    else         startEvent(E_WOW, M_GRIN, true, T_LVUP,   A_HOP, 2500, SND_LEVELUP, "levelup");
   }
   savePet();
 }
@@ -491,7 +505,7 @@ void drawFrame(unsigned long now) {
     if (chatText && now < chatUntil) text = chatText;
   }
 
-  composeBody(eye, mouth, blush, foot);
+  composeBody(stageOf(level), eye, mouth, blush, foot);
   for (uint8_t k = 0; k < 3; k++) { scr[0][x + k] = k; scr[1][x + k] = 3 + k; }
   if (effRow != 0xFF && effCol < 6) scr[effRow][effCol] = effGlyph;
 
