@@ -87,13 +87,14 @@ class Arduino:
             self.ser.write((line + "\n").encode())
 
     def _reader(self):
-        """아두이노가 1초마다 보내는 S,밝기,거리,온도,관심도,기분,에너지 를 기록"""
+        """아두이노가 1초마다 보내는 S,밝기,거리,온도,관심도,기분,에너지,배고픔,레벨 을 기록.
+        V,<이벤트> 줄(예: V,eat)은 캐릭터 반응 이벤트로, 나중에 음성 출력에 쓸 수 있게 화면에 표시."""
         path = "logs/sensor_log.csv"
         new = not os.path.exists(path)
         with open(path, "a", newline="") as f:
             w = csv.writer(f)
             if new:
-                w.writerow(["time", "light", "dist_cm", "temp_c", "interest", "mood", "energy"])
+                w.writerow(["time", "light", "dist_cm", "temp_c", "interest", "mood", "energy", "hunger", "level"])
             while True:
                 try:
                     line = self.ser.readline().decode(errors="ignore").strip()
@@ -102,6 +103,8 @@ class Arduino:
                 if line.startswith("S,"):
                     w.writerow([datetime.now().isoformat(timespec="seconds")] + line[2:].split(","))
                     f.flush()
+                elif line.startswith("V,"):
+                    print(f"  [버디] {line[2:]}")
 
 
 def log_emotion(text, probs, latency, model):
