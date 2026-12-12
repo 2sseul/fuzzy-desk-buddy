@@ -14,6 +14,7 @@
  *
  * 조작
  *   버튼(D3) 누르기         → 간지럼 (5초 안에 4번째부터는 싫어함)
+ *   버튼(D3) 1.5초 꾹       → 소리 모드: 켬 → 알림만(배고픔·레벨업·진화) → 무음 (EEPROM 저장)
  *   조이스틱 좌우 흔들기     → 쓰다듬기
  *   조이스틱 위/아래로 꾹    → 밥 주기
  *   기판 흔들기 (기울기 스위치) → 어지러움
@@ -24,6 +25,7 @@
  *   파이 → 아두이노:  E,기쁨,슬픔,화남,중립   L1(듣는 중) / L0(듣기 끝)   T,시,분 (현재 시각)
  *   아두이노 → 파이:  S,밝기,거리,온도,관심도,기분,활력,배고픔,레벨,습도,불쾌지수  (1초마다)
  *                     F,퍼지 소속도 17개 + 확신도  (2초마다, 순서는 sendFuzzy 참고)
+ *   파이 → 아두이노:  M,0|1|2  (소리 모드)   S 줄 맨 끝에 소리 모드 추가
  *   파이 → 아두이노:  P,L,a,b,c,d,e  (적응형 밝기 소속함수 경계값, 파이가 센서 기록으로 계산)
  *
  * 불확실성 가중 융합: SLM 감정 확률 p의 엔트로피 H(p)로 확신도 c = 1 - H(p)/ln4 를 구하고
@@ -190,7 +192,17 @@ const uint16_t SND_WOW[]     PROGMEM = {1047, 70, 1568, 70, 2093, 110, 0, 0};
 const uint16_t *sndPtr = NULL;
 unsigned long sndNext = 0;
 
-void play(const uint16_t *s) { sndPtr = s; sndNext = 0; }
+// 소리 모드: 0 켬, 1 알림만(배고픔·레벨업·진화), 2 무음 — 회사·도서관에서는 무음으로
+uint8_t soundMode = 0;
+const int SND_ADDR = 64;             // EEPROM: [0x5D, 모드]
+bool isAlert(const uint16_t *s) { return s == SND_HUNGRY || s == SND_LEVELUP || s == SND_EVOLVE; }
+void play(const uint16_t *s) {
+  if (soundMode == 2 || (soundMode == 1 && !isAlert(s))) return;
+  sndPtr = s; sndNext = 0;
+}
+void loadSoundMode() {
+  if (EEPROM.read(SND_ADDR) == 0x5D) soundMode = min(EEPROM.read(SND_ADDR + 1), (uint8_t)2);
+}
 
 void updateSound(unsigned long now) {
   if (!sndPtr || now < sndNext) return;
@@ -384,6 +396,18 @@ void startEvent(uint8_t eye, uint8_t mouth, bool blush, const char *text,
 }
 
 const char T_HELLO[]   PROGMEM = "oh! hi!";
+const char T_SND0[]    PROGMEM = "sound on";
+const char T_SND1[]    PROGMEM = "beep only";
+const char T_SND2[]    PROGMEM = "shh~";
+
+void setSoundMode(uint8_t m) {
+  soundMode = min(m, (uint8_t)2);
+  EEPROM.update(SND_ADDR, 0x5D);
+  EEPROM.update(SND_ADDR + 1, soundMode);
+  const char *t = soundMode == 0 ? T_SND0 : soundMode == 1 ? T_SND1 : T_SND2;
+  startEvent(E_OPEN, soundMode == 2 ? M_FLAT : M_SMILE, false, t, A_NONE, 1500, SND_MHM, NULL);
+  Serial.print(F("V,sound_")); Serial.println(soundMode);
+}
 const char T_LAUGH[]   PROGMEM = "hahaha!";
 const char T_STOP[]    PROGMEM = "stop it!";
 const char T_PURR[]    PROGMEM = "purr~";
@@ -476,6 +500,11 @@ void handleLine(char *s) {
     }
     return;
   }
+  if (s[0] == 'M' && s[1] == ',') {          // M,0|1|2 소리 모드
+    uint8_t m = s[2] - '0';
+    if (m <= 2) setSoundMode(m);
+    return;
+  }
   if (s[0] == 'T' && s[1] == ',') {          // T,시,분
     char *hh = strtok(s + 2, ","), *mm = strtok(NULL, ",");
     if (hh && mm) { hourBase = atoi(hh) + atoi(mm) / 60.0; hourSetAt = millis(); }
@@ -524,7 +553,8 @@ void sendStatus() {
   Serial.print(hunger);      Serial.print(',');
   Serial.print(level);       Serial.print(',');
   Serial.print(humid, 0);    Serial.print(',');
-  Serial.println(discomfort, 1);
+  Serial.print(discomfort, 1); Serial.print(',');
+  Serial.println(soundMode);
 }
 
 // 퍼지 소속도 (앱의 '마음' 화면용)
@@ -642,7 +672,8 @@ void idleBehavior(unsigned long now) {
 }
 
 // ======================================================
-unsigned long lastTickle = 0, tickleWindowStart = 0, lastPet = 0, lastDht = 0;
+unsigned long lastTickle = 0, tickleWindowStart = 0, lastPet = 0, lastDht = 0, btnDownAt = 0;
+bool btnLongDone = false;
 // 조도 센서 덮기 (이불·까꿍)
 float lightBase = -1;                // 평소 밝기 (천천히 따라감)
 unsigned long coverStart = 0, lastSleepyAsk = 0;
@@ -669,6 +700,7 @@ void setup() {
   randomSeed(analogRead(A3));
   loadPet();
   loadLightMF();
+  loadSoundMode();
   startEvent(E_HAPPY, M_GRIN, true, T_HELLO, A_HOP, 1800, SND_HELLO, "hello");
 }
 
@@ -717,7 +749,13 @@ void loop() {
   }
 
   // --- 간지럼 버튼 ---
-  if (digitalRead(PIN_TICKLE) == LOW && now - lastTickle > 300) {
+  // 짧게 누르기 = 간지럼, 1.5초 꾹 = 소리 모드 바꾸기 (켬 → 알림만 → 무음)
+  bool btn = digitalRead(PIN_TICKLE) == LOW;
+  if (btn && btnDownAt == 0) { btnDownAt = now; btnLongDone = false; }
+  if (btn && !btnLongDone && now - btnDownAt > 1500) { btnLongDone = true; setSoundMode((soundMode + 1) % 3); }
+  bool tickle = !btn && btnDownAt != 0 && !btnLongDone && now - btnDownAt > 30;
+  if (!btn) btnDownAt = 0;
+  if (tickle && now - lastTickle > 300) {
     lastTickle = now;
     if (now - tickleWindowStart > 5000) { tickleWindowStart = now; tickleCount = 0; }
     tickleCount++;

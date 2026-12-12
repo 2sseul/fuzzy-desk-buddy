@@ -28,7 +28,7 @@
 | 조도 센서 | 방 밝기 + **손으로 덮기 감지** | 어두움·밝음 → 활력, 덮어서 재우기·까꿍 |
 | DHT11 | 온도 + **습도** | **불쾌지수** = 0.81T + 0.01H(0.99T − 14.3) + 46.3 → 쾌적·끈적 |
 | 조이스틱 | 좌우 = 쓰다듬기, 위아래 꾹 = 밥 | 돌봄은 실물로만 가능 (앱에서는 불가) |
-| 택트 버튼 | 간지럼 | 관심도 |
+| 택트 버튼 | 짧게 = 간지럼, 1.5초 꾹 = 소리 모드 | 관심도 |
 | 기울기 스위치 | 흔들림 | 어지러움 반응 |
 | 수동 부저 | 효과음 | 감정 표현 |
 | I2C LCD 16x2 | 도트 캐릭터 얼굴·말풍선 | 표정 출력 |
@@ -219,6 +219,7 @@ LED(D5~D7)는 코드에 남아 있지만 현재 하드웨어에서는 사용하�
 | 졸려할 때 조도 센서를 손으로 덮기 | 이불 덮고 재우기 `good nite` + 자장가 (돌봄 +2) |
 | 안 졸릴 때 조도 센서 덮기 | 놀람 `so dark!` |
 | 조도 센서를 잠깐 덮었다 떼기 | 까꿍 놀이 `peekaboo!` |
+| 버튼 1.5초 꾹 (또는 화면 왼쪽 위 `♪ 소리` 누르기) | 소리 모드: 켬 `sound on` → 알림만 `beep only`(배고픔·레벨업·진화) → 무음 `shh~`. EEPROM에 저장돼 껐다 켜도 유지 |
 | 파이에서 말을 듣는 중 | `listening` |
 | 말을 걸면 (SLM 감정 분류) | 기쁨 `yay! me2!` / 슬픔 `it's ok..` / 화남 `s-sorry..` / 중립 `mhm mhm!` |
 
@@ -229,7 +230,8 @@ LED(D5~D7)는 코드에 남아 있지만 현재 하드웨어에서는 사용하�
 | 파이 → 아두이노 | `E,h,s,a,n` | 기쁨·슬픔·화남·중립 확률 |
 | 파이 → 아두이노 | `L1` / `L0` | 듣기 시작 / 끝 |
 | 파이 → 아두이노 (1분마다) | `T,hour,minute` | 현재 시각 (아두이노엔 시계가 없음) |
-| 아두이노 → 파이 (1초마다) | `S,light,dist,temp,interest,mood,energy,hunger,level,humid,discomfort` | 센서 값과 추론 결과 |
+| 파이 → 아두이노 | `M,0` / `M,1` / `M,2` | 소리 켬 / 알림만 / 무음 (웹·맥 앱의 소리 버튼, `POST /sound`) |
+| 아두이노 → 파이 (1초마다) | `S,light,dist,temp,interest,mood,energy,hunger,level,humid,discomfort,sound` | 센서 값과 추론 결과 |
 | 아두이노 → 파이 (2초마다) | `F,` + 소속도 17개 | near, mid, far, dark, bright, int_low, int_high, comfy, muggy, full, hungry, night, lonely, u_happy, u_sad, u_angry, u_neutral |
 | 아두이노 → 파이 | `V,<event>` | 반응 이벤트 (hello, welcome_back, lonely, morning, pet, laugh, eat, hungry, levelup, evolve, sleep 등) |
 

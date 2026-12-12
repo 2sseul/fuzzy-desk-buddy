@@ -149,7 +149,7 @@ def classify_auto(text, model, accel=None):
 # ---------------------------------------------------------------- 아두이노
 class Arduino:
     STATUS_KEYS = ["light", "dist_cm", "temp_c", "interest", "mood", "energy", "hunger", "level",
-                   "humid", "discomfort"]
+                   "humid", "discomfort", "sound"]
     # 아두이노 sendFuzzy() 순서와 같아야 함
     FUZZY_KEYS = ["near", "mid", "far", "dark", "bright", "int_low", "int_high", "comfy", "muggy",
                   "full", "hungry", "night", "lonely", "u_happy", "u_sad", "u_angry", "u_neutral",
@@ -191,7 +191,7 @@ class Arduino:
         with open(path, "a", newline="") as f:
             w = csv.writer(f)
             if new:
-                w.writerow(["time", "light", "dist_cm", "temp_c", "interest", "mood", "energy", "hunger", "level"])
+                w.writerow(["time"] + self.STATUS_KEYS)
             while True:
                 try:
                     line = self.ser.readline().decode(errors="ignore").strip()
@@ -442,7 +442,8 @@ def run_text(ard, model):
 def run_server(ard, model, port):
     """맥 채팅 앱(buddy_chat.py)이 붙는 작은 HTTP 서버.
     POST /chat {"text": "..."}  → 감정 분류 후 아두이노로 전송, 결과 반환
-    GET  /state?since=N         → 아두이노 상태(S)와 N번 이후 이벤트(V)"""
+    GET  /state?since=N         → 아두이노 상태(S)와 N번 이후 이벤트(V)
+    POST /sound {"mode": 0|1|2} → 소리 켬 / 알림만 / 무음"""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import parse_qs, urlparse
 
@@ -495,6 +496,16 @@ def run_server(ard, model, port):
                 self._json(404, {"error": "not found"})
 
         def do_POST(self):
+            if urlparse(self.path).path == "/sound":          # 소리 모드: 0 켬, 1 알림만, 2 무음
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    mode = int(json.loads(self.rfile.read(n) or b"{}").get("mode"))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    return self._json(400, {"error": "bad request"})
+                if mode not in (0, 1, 2):
+                    return self._json(400, {"error": "mode는 0, 1, 2"})
+                ard.send(f"M,{mode}")
+                return self._json(200, {"sound": mode})
             if urlparse(self.path).path != "/chat":
                 return self._json(404, {"error": "not found"})
             try:

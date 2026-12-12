@@ -283,6 +283,8 @@ class BuddyChat:
         return [(W / 2 - 92, y + 8, "home", "집"), (W / 2, y + 22, "mind", "마음"), (W / 2 + 92, y + 8, "log", "기록")]
 
     def on_egg_click(self, e):
+        if SX0 - 8 <= e.x <= SX0 + 58 and SY0 - 32 <= e.y <= SY0 - 11:
+            return self.cycle_sound()
         for i, (bx, by, mode, _) in enumerate(self.buttons()):
             if (e.x - bx) ** 2 + (e.y - by) ** 2 <= 22 ** 2:
                 self.pressed = mode
@@ -302,6 +304,8 @@ class BuddyChat:
         for (bx, by, _m, _l) in self.buttons():
             if e is not None and (e.x - bx) ** 2 + (e.y - by) ** 2 <= 22 ** 2:
                 return
+        if e is not None and SX0 - 8 <= e.x <= SX0 + 58 and SY0 - 32 <= e.y <= SY0 - 11:
+            return                       # 소리 버튼 연타는 미니 모드로 안 바꿈
         self.mini = not self.mini
         if self.mini:
             self.chat.pack_forget()
@@ -342,6 +346,27 @@ class BuddyChat:
             c.create_oval(bx - 20, by - 20 + down, bx + 20, by + 20 + down, fill=BTN[i], outline=WHITE, width=3)
             sel = self.mode == mode
             c.create_text(bx, by + 34, text=label, font=(KO, 10, "bold"), fill=WHITE if sel else "#6B55C9")
+        # 소리 모드 (누르면 켬 → 알림만 → 무음)
+        round_rect(c, SX0 - 6, SY0 - 30, SX0 + 56, SY0 - 13, 8, fill=WHITE, outline="")
+        c.create_text(SX0 + 25, SY0 - 21, text=self.sound_label(), font=(KO, 9, "bold"), fill="#6B55C9")
+
+    SOUND_LABELS = ["♪ 소리", "! 알림만", "× 무음"]
+
+    def sound_label(self):
+        m = int(self.status.get("sound", 0) or 0)
+        return self.SOUND_LABELS[m] if 0 <= m < 3 else self.SOUND_LABELS[0]
+
+    def cycle_sound(self):
+        nxt = (int(self.status.get("sound", 0) or 0) + 1) % 3
+        self.status["sound"] = nxt
+        self.hint(["소리 켰어!", "중요한 알림만 소리 낼게", "쉿, 조용히 있을게"][nxt])
+
+        def work():
+            try:
+                http_json("/sound", {"mode": nxt})
+            except Exception:
+                pass          # 다음 폴링에서 실제 상태로 맞춰짐
+        threading.Thread(target=work, daemon=True).start()
 
     # ================================================================ 화면: 집
     def current_face(self):
