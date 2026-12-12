@@ -4,7 +4,8 @@
  *  - 16x2 LCD에 커스텀 도트 캐릭터가 계속 살아 있음 (깜빡임, 두리번, 걸어다님)
  *  - 다마고치 요소: 배고픔·애정 게이지, 밥 주기, 돌봄 점수로 레벨업 (EEPROM에 저장)
  *  - 진화: 아기(Lv1~2, 새싹) → 어린이(Lv3~5) → 어른(Lv6~8, 방울) → 왕(Lv9, 왕관)
- *  - 센서 + 상호작용 + 배고픔 + 사용자 감정(SLM)을 퍼지 추론해 기분·활력 결정
+ *  - 센서(거리·밝기·불쾌지수) + 상호작용 + 배고픔 + 시간대 + 외로움 + 사용자 감정(SLM)을
+ *    퍼지 추론해 기분·활력 결정, 소속도는 F 줄로 파이에 전송
  *  - 말풍선(LCD)과 효과음(부저)으로 반응, 파이에는 V,<이벤트> 로 알려 음성 출력에 활용 가능
  *
  * 화면 배치 (16칸 x 2줄)
@@ -17,10 +18,12 @@
  *   조이스틱 위/아래로 꾹    → 밥 주기
  *   기판 흔들기 (기울기 스위치) → 어지러움
  *   40cm 안으로 다가가기     → 인사 / 잠에서 깸
+ *   조도 센서를 손으로 덮기   → 졸릴 때: 이불 덮고 재우기 / 안 졸릴 때: 깜깜해! / 잠깐 덮었다 떼면: 까꿍
  *
  * 파이 ↔ 아두이노 (USB 시리얼 9600bps, 한 줄씩)
- *   파이 → 아두이노:  E,기쁨,슬픔,화남,중립   L1(듣는 중) / L0(듣기 끝)
- *   아두이노 → 파이:  S,밝기,거리,온도,관심도,기분,활력,배고픔,레벨  (1초마다)
+ *   파이 → 아두이노:  E,기쁨,슬픔,화남,중립   L1(듣는 중) / L0(듣기 끝)   T,시,분 (현재 시각)
+ *   아두이노 → 파이:  S,밝기,거리,온도,관심도,기분,활력,배고픔,레벨,습도,불쾌지수  (1초마다)
+ *                     F,퍼지 소속도 17개  (2초마다, 순서는 sendFuzzy 참고)
  *                     V,<이벤트>  (hello, pet, laugh, eat, full, hungry, levelup, sleep 등)
  *
  * 라이브러리: LiquidCrystal I2C (Frank de Brabander), DHT sensor library (Adafruit)
@@ -174,6 +177,8 @@ const uint16_t SND_LEVELUP[] PROGMEM = {1047, 90, 1319, 90, 1568, 90, 2093, 220,
 const uint16_t SND_SING[]    PROGMEM = {1568, 110, 1760, 110, 1976, 110, 1568, 110, 1976, 110, 2349, 200, 0, 0};
 const uint16_t SND_SAD[]     PROGMEM = {1319, 180, 1175, 180, 1047, 260, 0, 0};
 const uint16_t SND_YAWN[]    PROGMEM = {880, 200, 660, 320, 0, 0};
+const uint16_t SND_LULLABY[] PROGMEM = {784, 300, 659, 300, 784, 300, 659, 300, 523, 500, 0, 0};
+const uint16_t SND_PEEKABOO[] PROGMEM = {1047, 60, 0, 40, 2093, 120, 0, 0};
 const uint16_t SND_MHM[]     PROGMEM = {1319, 70, 0, 60, 1319, 70, 0, 0};
 const uint16_t SND_EVOLVE[]  PROGMEM = {1047, 80, 1319, 80, 1568, 80, 2093, 120, 0, 60, 1568, 80, 2093, 80, 2637, 300, 0, 0};
 const uint16_t SND_WOW[]     PROGMEM = {1047, 70, 1568, 70, 2093, 110, 0, 0};
@@ -197,7 +202,17 @@ void updateSound(unsigned long now) {
 // ======================================================
 float interest = 3;
 float mood = 60, energy = 60;
-float tempC = 24, lightLv = 0.5, distCm = 200;
+float tempC = 24, humid = 50, discomfort = 65, lightLv = 0.5, distCm = 200;
+float hourBase = -1;                 // 파이가 알려준 시각 (모르면 -1)
+unsigned long hourSetAt = 0, lastNearAt = 0;
+bool lonelyShown = false;
+
+float hourNow() {                    // 아두이노엔 시계가 없어 파이가 준 시각에 경과시간을 더함
+  if (hourBase < 0) return -1;
+  float h = hourBase + (millis() - hourSetAt) / 3600000.0;
+  while (h >= 24) h -= 24;
+  return h;
+}
 float pHappy = 0, pSad = 0, pAngry = 0, pNeutral = 0;
 unsigned long lastEmotionAt = 0;
 const unsigned long EMOTION_FADE_MS = 30000;
@@ -236,20 +251,27 @@ float lowSh(float x, float a, float b)  { return x <= a ? 1 : x >= b ? 0 : (b - 
 float highSh(float x, float a, float b) { return x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); }
 
 float L_dark, L_mid, L_bright, D_near, D_mid, D_far, I_low, I_mid, I_high;
-float T_ok, T_hot, H_full, H_hungry, U_happy, U_sad, U_angry, U_neutral;
+float C_comfy, C_muggy, H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral;
 
 void fuzzify() {
-  L_dark   = lowSh(lightLv, 0.2, 0.4);
-  L_mid    = tri(lightLv, 0.2, 0.5, 0.8);
-  L_bright = highSh(lightLv, 0.6, 0.8);
+  // 실측: 어두운 방 0.25 안팎, 손으로 덮으면 0.05 근처
+  L_dark   = lowSh(lightLv, 0.1, 0.25);
+  L_mid    = tri(lightLv, 0.15, 0.35, 0.6);
+  L_bright = highSh(lightLv, 0.4, 0.6);
   D_near = lowSh(distCm, 30, 50);
   D_mid  = tri(distCm, 30, 60, 100);
   D_far  = highSh(distCm, 70, 100);
   I_low  = lowSh(interest, 2, 4);
   I_mid  = tri(interest, 2, 5, 8);
   I_high = highSh(interest, 6, 8);
-  T_ok  = lowSh(tempC, 26, 29);
-  T_hot = highSh(tempC, 26, 29);
+  // 불쾌지수 (온도+습도): 68 미만 쾌적, 75 이상 대부분 불쾌
+  C_comfy = lowSh(discomfort, 68, 75);
+  C_muggy = highSh(discomfort, 70, 78);
+  // 시간대 (파이가 알려준 시각): 22~24시에 걸쳐 밤이 되고 6~8시에 걸쳐 아침이 됨
+  float h = hourNow();
+  N_night = h < 0 ? 0 : max(highSh(h, 22, 24), lowSh(h, 6, 8));
+  // 외로움: 사람이 1분 넘게 없으면 서서히, 5분이면 완전히
+  A_lonely = highSh((millis() - lastNearAt) / 1000.0, 60, 300);
   H_full   = lowSh(hunger, 30, 50);
   H_hungry = highSh(hunger, 55, 80);
   float w = 0;
@@ -266,14 +288,16 @@ float AND2(float a, float b) { return min(a, b); }
 
 float inferMood() {
   num = den = 0;
-  rule(AND2(I_high, T_ok),  90);
+  rule(AND2(I_high, C_comfy), 90);
   rule(AND2(I_mid, D_near), 75);
   rule(AND2(I_mid, D_mid),  60);
   rule(AND2(I_mid, D_far),  50);
   rule(AND2(I_low, D_near), 50);
   rule(AND2(I_low, D_mid),  35);
   rule(AND2(I_low, D_far),  15);
-  rule(AND2(I_high, T_hot), 25);
+  rule(AND2(I_high, C_muggy), 35);   // 놀아줘도 끈적하면 별로
+  rule(AND2(C_muggy, I_low), 20);    // 덥고 습한데 혼자면 짜증
+  rule(A_lonely, 15);                 // 오래 혼자 있으면 외로움
   rule(AND2(H_full, I_mid), 80);      // 배부르고 놀아주면 행복
   rule(H_hungry, 15);                 // 배고프면 시무룩
   rule(U_happy, 95);
@@ -292,7 +316,8 @@ float inferEnergy() {
   rule(AND2(L_bright, I_low), 50);
   rule(AND2(L_bright, I_mid), 70);
   rule(AND2(L_bright, I_high), 95);
-  rule(AND2(T_hot, highSh(lightLv, 0.2, 0.4)), 25);
+  rule(AND2(C_muggy, highSh(lightLv, 0.1, 0.2)), 25);  // 불쾌하면 축 처짐
+  rule(N_night, 5);                   // 밤이면 졸림
   rule(AND2(H_hungry, L_bright), 35); // 배고프면 기운 없음
   rule(U_happy, 90);
   rule(U_sad, 25);
@@ -348,7 +373,14 @@ const char T_MHM[]     PROGMEM = "mhm mhm!";
 const char T_LISTEN[]  PROGMEM = "listening";
 const char T_HUNGRY[]  PROGMEM = "hungry..";
 const char T_FEEDME[]  PROGMEM = "feed me!";
-const char T_HOT[]     PROGMEM = "so hot..";
+const char T_HOT[]     PROGMEM = "so muggy..";
+const char T_WHERE[]   PROGMEM = "where r u?";
+const char T_BACK[]    PROGMEM = "u r back!";
+const char T_MORNING[] PROGMEM = "good morn!";
+const char T_NIGHT[]   PROGMEM = "good nite";
+const char T_DARK[]    PROGMEM = "so dark!";
+const char T_PEEK[]    PROGMEM = "peekaboo!";
+const char T_TUCKME[]  PROGMEM = "tuck me in";
 const char T_LONELY[]  PROGMEM = "play w/me";
 const char T_LALA[]    PROGMEM = "la la la~";
 const char T_HEHE[]    PROGMEM = "hehe :)";
@@ -405,6 +437,11 @@ uint8_t lineLen = 0;
 
 void handleLine(char *s) {
   if (s[0] == 'L') { listening = (s[1] == '1'); if (listening) sleeping = false; return; }
+  if (s[0] == 'T' && s[1] == ',') {          // T,시,분
+    char *hh = strtok(s + 2, ","), *mm = strtok(NULL, ",");
+    if (hh && mm) { hourBase = atoi(hh) + atoi(mm) / 60.0; hourSetAt = millis(); }
+    return;
+  }
   if (s[0] == 'E' && s[1] == ',') {
     float v[4] = {0, 0, 0, 0};
     uint8_t idx = 0;
@@ -444,7 +481,18 @@ void sendStatus() {
   Serial.print(mood, 0);     Serial.print(',');
   Serial.print(energy, 0);   Serial.print(',');
   Serial.print(hunger);      Serial.print(',');
-  Serial.println(level);
+  Serial.print(level);       Serial.print(',');
+  Serial.print(humid, 0);    Serial.print(',');
+  Serial.println(discomfort, 1);
+}
+
+// 퍼지 소속도 (앱의 '마음' 화면용)
+void sendFuzzy() {
+  float v[] = {D_near, D_mid, D_far, L_dark, L_bright, I_low, I_high, C_comfy, C_muggy,
+               H_full, H_hungry, N_night, A_lonely, U_happy, U_sad, U_angry, U_neutral};
+  Serial.print(F("F"));
+  for (uint8_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) { Serial.print(','); Serial.print(v[i], 2); }
+  Serial.println();
 }
 
 // ======================================================
@@ -491,7 +539,7 @@ void drawFrame(unsigned long now) {
     if (listening)            { eye = E_LOOKR; mouth = M_O; text = T_LISTEN; }
     else if (sleeping)        { eye = E_SLEEP; mouth = M_O; }
     else if (hunger >= 70)    { eye = E_SAD;  mouth = M_WAVY; }
-    else if (tempC >= 29)     { eye = E_OPEN; mouth = M_WAVY; }
+    else if (discomfort >= 75) { eye = E_OPEN; mouth = M_WAVY; }
     else if (mood >= 70)      { eye = E_OPEN; mouth = M_SMILE; blush = true; }
     else if (mood >= 45)      { eye = E_OPEN; mouth = M_CAT; }
     else                      { eye = E_SAD;  mouth = M_FROWN; }
@@ -544,7 +592,7 @@ void idleBehavior(unsigned long now) {
     if (sleeping) return;
     const uint16_t *snd = NULL;
     if (hunger >= 70)                 { chatText = random(2) ? T_HUNGRY : T_FEEDME; snd = SND_HUNGRY; sendVoice("hungry"); }
-    else if (tempC >= 29)             { chatText = T_HOT; }
+    else if (discomfort >= 75)        { chatText = T_HOT; }
     else if (energy < 35)             { chatText = T_SLEEPY; }
     else if (mood >= 70)              { chatText = random(2) ? T_LALA : T_HEHE; if (chatText == T_LALA) snd = SND_SING; }
     else if (mood < 45)               { chatText = random(2) ? T_LONELY : T_BORED; }
@@ -554,6 +602,11 @@ void idleBehavior(unsigned long now) {
 
 // ======================================================
 unsigned long lastTickle = 0, tickleWindowStart = 0, lastPet = 0, lastDht = 0;
+// 조도 센서 덮기 (이불·까꿍)
+float lightBase = -1;                // 평소 밝기 (천천히 따라감)
+unsigned long coverStart = 0, lastSleepyAsk = 0;
+bool covered = false, coverHandled = false, tucked = false;
+float coverEnergy = 50;              // 덮기 시작할 때의 활력 (덮으면 어두워져 활력이 바로 떨어지므로)
 unsigned long lastFuzzy = 0, lastDecay = 0, lastShake = 0, lastHunger = 0, feedHoldStart = 0;
 uint8_t tickleCount = 0;
 bool wasNear = false, fedThisHold = false;
@@ -585,10 +638,39 @@ void loop() {
   // --- 센서 ---
   float lv = analogRead(PIN_LIGHT) / 1023.0;
   lightLv = LIGHT_INVERT ? 1.0 - lv : lv;
+
+  // --- 조도 센서를 손으로 덮었는지 (평소 밝기의 절반 아래로 뚝 떨어짐) ---
+  if (lightBase < 0) lightBase = lightLv;
+  bool coverNow = lightBase > 0.08 && lightLv < lightBase * 0.5;
+  if (!coverNow && !covered) lightBase = lightBase * 0.995 + lightLv * 0.005;
+  if (coverNow && !covered) { covered = true; coverStart = now; coverHandled = false; coverEnergy = energy; }
+  if (covered && coverNow && !coverHandled && now - coverStart > 1500) {
+    coverHandled = true;
+    bool sleepy = coverEnergy < 35 || N_night > 0.5;
+    if (sleepy && !sleeping) {                 // 졸릴 때 덮어주면 이불 덮고 잠듦
+      startEvent(E_SLEEP, M_SMILE, true, T_NIGHT, A_NONE, 2500, SND_LULLABY, "tuckin");
+      addCare(2);
+      sleeping = true;
+      tucked = true;
+      energy = min(energy, 20.0f);
+    } else if (!sleeping) {                    // 안 졸린데 깜깜해짐
+      startEvent(E_WOW, M_O, false, T_DARK, A_NONE, 1500, SND_WOW, "dark");
+    }
+  }
+  if (!coverNow && covered) {
+    covered = false;
+    if (!coverHandled && now - coverStart > 200 && !sleeping) {   // 잠깐 가렸다 떼면 까꿍
+      addInterest(1);
+      startEvent(E_HAPPY, M_GRIN, true, T_PEEK, A_LAUGH, 1300, SND_PEEKABOO, "peekaboo");
+      addCare(1);
+    }
+  }
   distCm = readDistance();
   if (now - lastDht > 2000) {
-    float t = dht.readTemperature();
+    float t = dht.readTemperature(), hu = dht.readHumidity();
     if (!isnan(t)) tempC = t;
+    if (!isnan(hu)) humid = hu;
+    discomfort = 0.81 * tempC + 0.01 * humid * (0.99 * tempC - 14.3) + 46.3;   // 불쾌지수
     lastDht = now;
   }
 
@@ -627,9 +709,16 @@ void loop() {
   bool near = distCm < 40;
   if (near && !wasNear && !inEvent(now)) {
     addInterest(0.5);
-    startEvent(E_WOW, M_O, false, T_HELLO, A_NONE, 1400, SND_WOW, "hello");
+    if (lonelyShown) startEvent(E_HAPPY, M_GRIN, true, T_BACK, A_HOP, 1800, SND_HELLO, "welcome_back");
+    else             startEvent(E_WOW, M_O, false, T_HELLO, A_NONE, 1400, SND_WOW, "hello");
+    lonelyShown = false;
   }
   wasNear = near;
+  if (distCm < 80) lastNearAt = now;           // 책상 근처에 사람이 있음
+  if (!lonelyShown && !sleeping && now - lastNearAt > 180000UL && !inEvent(now)) {
+    lonelyShown = true;                        // 3분 넘게 아무도 없음
+    startEvent(E_SAD, M_FLAT, false, T_WHERE, A_NONE, 2500, SND_SAD, "lonely");
+  }
 
   // --- 관심도는 서서히 줄어듦 ---
   if (now - lastDecay > 1000) { interest *= 0.97; lastDecay = now; }
@@ -650,12 +739,21 @@ void loop() {
     lastFuzzy = now;
     runFuzzy();
     sendStatus();
-    if (!sleeping && energy < 25 && !inEvent(now) && !listening) {
+    static bool oddSec = false;
+    oddSec = !oddSec;
+    if (oddSec) sendFuzzy();
+    if (!sleeping && energy < 35 && !inEvent(now) && !listening && now - lastSleepyAsk > 300000UL) {
+      lastSleepyAsk = now;                    // 졸리면 재워달라고 함 (5분에 한 번)
+      startEvent(E_SLEEP, M_O, false, T_TUCKME, A_NONE, 2500, SND_YAWN, "sleepy");
+    } else if (!sleeping && energy < 25 && !inEvent(now) && !listening) {
       sleeping = true;
       play(SND_YAWN);
       sendVoice("sleep");
-    } else if (sleeping && energy > 35) {
+    } else if (sleeping && energy > 35 && !(tucked && covered)) {
       sleeping = false;
+      tucked = false;
+      float h = hourNow();
+      if (h >= 6 && h < 11) startEvent(E_HAPPY, M_SMILE, true, T_MORNING, A_HOP, 2500, SND_HELLO, "morning");
     }
   }
 
